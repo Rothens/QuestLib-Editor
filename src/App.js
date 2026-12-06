@@ -1,281 +1,168 @@
-import React, { useState, useEffect, useRef } from "react";
-import * as d3 from "d3";
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import QuestGraph from "./QuestGraph";
+import NumberList from "./NumberList";
+import {
+  REQUEST_TYPES,
+  emptyForm,
+  findProblems,
+  nextId,
+  parseQuestFile,
+  removeQuest,
+  sameObjective,
+  saveForm,
+  toForm,
+  typeLabel,
+} from "./quests";
 
-const REQUEST_TYPES = [
-  { value: 0, label: "KILL" },
-  { value: 1, label: "GATHER" },
-  { value: 2, label: "USE" },
-  { value: 3, label: "VISIT" },
-  { value: 4, label: "TALK" },
-];
+export const STORAGE_KEY = "questEditorWork";
+const NEW_REQUIREMENT = { id: "", type: 0, count: 1 };
+
+const storedWork = () => {
+  try {
+    const work = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    return work && { filename: String(work.filename), quests: parseQuestFile(JSON.stringify(work.quests)) };
+  } catch (error) {
+    console.error("Ignoring unreadable saved work:", error);
+    return null;
+  }
+};
+
+const number = (value) => (Number.isNaN(parseInt(value, 10)) ? "" : parseInt(value, 10));
 
 const QuestEditor = () => {
-  const [quests, setQuests] = useState([]);
-  const [selectedQuestId, setSelectedQuestId] = useState(null);
+  const [restored] = useState(storedWork);
+  const [quests, setQuests] = useState(restored ? restored.quests : []);
+  const [ready, setReady] = useState(Boolean(restored)); // false until there is something worth keeping
+  const [selectedQuestId, setSelectedQuestId] = useState(null); // the quest being edited, null for a new one
   const [darkMode, setDarkMode] = useState(false);
-  const [questFormData, setQuestFormData] = useState({
-    id: "",
-    description: "",
-    ongoing: "",
-    onfinished: "",
-    questgivers: [],
-    prerequisites: [],
-    required: [],
-    pre_dialogue_lines: [],
-  });
-  const [newRequirement, setNewRequirement] = useState({
-    id: "",
-    type: 0,
-    count: 1,
-  });
+  const [questFormData, setQuestFormData] = useState(() => emptyForm(nextId(quests)));
+  const [newRequirement, setNewRequirement] = useState(NEW_REQUIREMENT);
   const [newPrerequisite, setNewPrerequisite] = useState("");
-  const [newQuestgiver, setNewQuestgiver] = useState("");
   const [newDialogueLine, setNewDialogueLine] = useState("");
-  const [filename, setFilename] = useState("quests.json");
+  const [filename, setFilename] = useState(restored ? restored.filename : "quests.json");
+  const touched = useRef(false); // set once the user has done something the sample must not overwrite
+  const problems = useMemo(() => findProblems(quests), [quests]);
 
-  const svgRef = useRef();
+  const showForm = (form, editingId) => {
+    setSelectedQuestId(editingId);
+    setQuestFormData(form);
+    setNewRequirement(NEW_REQUIREMENT);
+    setNewPrerequisite("");
+    setNewDialogueLine("");
+  };
+
+  const resetForm = (list = quests) => showForm(emptyForm(nextId(list)), null);
 
   const selectQuest = (questId) => {
-    const quest = quests.find((q) => q.id === parseInt(questId));
-    if (quest) {
-      setSelectedQuestId(quest.id);
-      setQuestFormData({
-        id: quest.id,
-        description: quest.description || "",
-        ongoing: quest.ongoing || "",
-        onfinished: quest.onfinished || "",
-        questgivers: quest.questgivers || [],
-        prerequisites: quest.prerequisites || [],
-        required: quest.required || [],
-        pre_dialogue_lines: quest.pre_dialogue_lines || [],
-      });
-    } else {
-      resetForm();
-    }
+    touched.current = true;
+    const quest = quests.find((q) => q.id === questId);
+    if (quest) showForm(toForm(quest), quest.id);
+    else resetForm();
   };
 
-  const resetForm = () => {
-    setSelectedQuestId(null);
-    setQuestFormData({
-      id: nextAvailableId(),
-      description: "",
-      ongoing: "",
-      onfinished: "",
-      questgivers: [],
-      prerequisites: [],
-      required: [],
-      pre_dialogue_lines: [],
-    });
-  };
-
-  const nextAvailableId = () => {
-    if (quests.length === 0) return 1;
-    return Math.max(...quests.map((q) => q.id)) + 1;
+  const setField = (name, value) => {
+    touched.current = true;
+    setQuestFormData((form) => ({ ...form, [name]: value }));
   };
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setQuestFormData({
-      ...questFormData,
-      [name]: name === "id" ? parseInt(value) : value,
-    });
+    setField(name, name === "id" ? number(value) : value);
   };
 
   const handleRequirementChange = (e) => {
     const { name, value } = e.target;
-    setNewRequirement({
-      ...newRequirement,
-      [name]:
-        name === "id" || name === "count" || name === "type"
-          ? parseInt(value)
-          : value,
-    });
+    setNewRequirement({ ...newRequirement, [name]: number(value) });
   };
 
   const addRequirement = () => {
-    if (newRequirement.id && newRequirement.count > 0) {
-      setQuestFormData({
-        ...questFormData,
-        required: [...questFormData.required, { ...newRequirement }],
-      });
-      setNewRequirement({ id: "", type: 0, count: 1 });
+    if (!Number.isInteger(newRequirement.id) || !(newRequirement.count > 0)) return;
+    if (questFormData.required.some((r) => sameObjective(r, newRequirement))) {
+      alert(`This quest already requires ${typeLabel(newRequirement.type)} ${newRequirement.id}.`);
+      return;
     }
+    setField("required", [...questFormData.required, { ...newRequirement }]);
+    setNewRequirement(NEW_REQUIREMENT);
   };
 
   const removeRequirement = (index) => {
-    const updatedRequirements = [...questFormData.required];
-    updatedRequirements.splice(index, 1);
-    setQuestFormData({
-      ...questFormData,
-      required: updatedRequirements,
-    });
+    setField("required", questFormData.required.filter((_, i) => i !== index));
   };
 
   const addPrerequisite = () => {
-    if (
-      newPrerequisite &&
-      !questFormData.prerequisites.includes(parseInt(newPrerequisite))
-    ) {
-      setQuestFormData({
-        ...questFormData,
-        prerequisites: [
-          ...questFormData.prerequisites,
-          parseInt(newPrerequisite),
-        ],
-      });
+    const id = number(newPrerequisite);
+    if (id !== "" && !questFormData.prerequisites.includes(id)) {
+      setField("prerequisites", [...questFormData.prerequisites, id]);
       setNewPrerequisite("");
     }
   };
 
   const removePrerequisite = (prereqId) => {
-    setQuestFormData({
-      ...questFormData,
-      prerequisites: questFormData.prerequisites.filter(
-        (id) => id !== prereqId,
-      ),
-    });
+    setField("prerequisites", questFormData.prerequisites.filter((id) => id !== prereqId));
   };
 
-  const addQuestgiver = () => {
-    if (
-      newQuestgiver &&
-      !questFormData.questgivers.includes(parseInt(newQuestgiver))
-    ) {
-      setQuestFormData({
-        ...questFormData,
-        questgivers: [...questFormData.questgivers, parseInt(newQuestgiver)],
-      });
-      setNewQuestgiver("");
-    }
-  };
-
-  const removeQuestgiver = (giverId) => {
-    setQuestFormData({
-      ...questFormData,
-      questgivers: questFormData.questgivers.filter((id) => id !== giverId),
-    });
-  };
-
-  // NEW FUNCTIONS FOR DIALOGUE LINES
   const addDialogueLine = () => {
     if (newDialogueLine.trim()) {
-      setQuestFormData({
-        ...questFormData,
-        pre_dialogue_lines: [
-          ...questFormData.pre_dialogue_lines,
-          newDialogueLine.trim(),
-        ],
-      });
+      setField("pre_dialogue_lines", [...questFormData.pre_dialogue_lines, newDialogueLine.trim()]);
       setNewDialogueLine("");
     }
   };
 
   const removeDialogueLine = (index) => {
-    const updatedLines = [...questFormData.pre_dialogue_lines];
-    updatedLines.splice(index, 1);
-    setQuestFormData({
-      ...questFormData,
-      pre_dialogue_lines: updatedLines,
-    });
+    setField("pre_dialogue_lines", questFormData.pre_dialogue_lines.filter((_, i) => i !== index));
+  };
+
+  const swapDialogueLines = (a, b) => {
+    const lines = [...questFormData.pre_dialogue_lines];
+    [lines[a], lines[b]] = [lines[b], lines[a]];
+    setField("pre_dialogue_lines", lines);
   };
 
   const moveDialogueLineUp = (index) => {
-    if (index > 0) {
-      const updatedLines = [...questFormData.pre_dialogue_lines];
-      [updatedLines[index - 1], updatedLines[index]] = [
-        updatedLines[index],
-        updatedLines[index - 1],
-      ];
-      setQuestFormData({
-        ...questFormData,
-        pre_dialogue_lines: updatedLines,
-      });
-    }
+    if (index > 0) swapDialogueLines(index - 1, index);
   };
 
   const moveDialogueLineDown = (index) => {
-    if (index < questFormData.pre_dialogue_lines.length - 1) {
-      const updatedLines = [...questFormData.pre_dialogue_lines];
-      [updatedLines[index], updatedLines[index + 1]] = [
-        updatedLines[index + 1],
-        updatedLines[index],
-      ];
-      setQuestFormData({
-        ...questFormData,
-        pre_dialogue_lines: updatedLines,
-      });
-    }
+    if (index < questFormData.pre_dialogue_lines.length - 1) swapDialogueLines(index, index + 1);
   };
 
   const saveQuest = () => {
-    if (
-      !questFormData.id ||
-      !questFormData.description ||
-      !questFormData.required.length
-    ) {
-      alert(
-        "Please fill in required fields: ID, Description, and at least one Requirement",
-      );
+    const result = saveForm(quests, questFormData, selectedQuestId);
+    if (result.error) {
+      alert(result.error);
       return;
     }
-
-    const questIndex = quests.findIndex((q) => q.id === questFormData.id);
-
-    if (questIndex >= 0) {
-      const updatedQuests = [...quests];
-      updatedQuests[questIndex] = { ...questFormData };
-      setQuests(updatedQuests);
-    } else {
-      setQuests([...quests, { ...questFormData }]);
-    }
-
-    resetForm();
-
-    updateGraph();
+    touched.current = true;
+    setQuests(result.quests);
+    setReady(true);
+    resetForm(result.quests);
   };
 
   const deleteQuest = (id) => {
-    const updatedQuests = quests.filter((q) => q.id !== id);
+    if (!window.confirm(`Delete quest ${id}? Quests that require it lose that prerequisite.`)) return;
+    touched.current = true;
+    const remaining = removeQuest(quests, id);
+    setQuests(remaining);
+    setReady(true);
+    if (selectedQuestId === id) resetForm(remaining);
+    else setQuestFormData((form) => ({ ...form, prerequisites: form.prerequisites.filter((p) => p !== id) }));
+  };
 
-    for (let i = 0; i < updatedQuests.length; i++) {
-      if (
-        updatedQuests[i].prerequisites &&
-        updatedQuests[i].prerequisites.includes(id)
-      ) {
-        updatedQuests[i].prerequisites = updatedQuests[i].prerequisites.filter(
-          (prereqId) => prereqId !== id,
-        );
-      }
-    }
-
-    setQuests(updatedQuests);
-
-    if (selectedQuestId === id) {
-      resetForm();
-    }
-
-    updateGraph();
+  const replaceQuests = (list) => {
+    touched.current = true;
+    setQuests(list);
+    setReady(true);
+    resetForm(list);
   };
 
   const clearEverything = () => {
-    if (
-      window.confirm(
-        "Are you sure you want to clear all quests? This cannot be undone.",
-      )
-    ) {
-      setQuests([]);
-      resetForm();
-      setGraphNodes([]);
-      setGraphLinks([]);
-      if (simulation) {
-        simulation.stop();
-        setSimulation(null);
-      }
-      updateGraph([], true);
+    if (window.confirm("Are you sure you want to clear all quests? This cannot be undone.")) {
+      replaceQuests([]);
     }
   };
 
   const saveToJson = () => {
+    if (problems.length && !window.confirm(`QuestLib 2.0 would reject this file (${problems.length} problem(s)). Save anyway?`)) return;
     const json = JSON.stringify(quests, null, 2);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -290,227 +177,29 @@ const QuestEditor = () => {
   };
 
   const loadFromJson = (e) => {
-    const file = e.target.files[0];
+    const input = e.target;
+    const file = input.files[0];
     if (!file) return;
-
-    setFilename(file.name);
+    input.value = ""; // so that choosing the same file again loads it again
 
     const reader = new FileReader();
     reader.onload = (event) => {
+      let loaded;
       try {
-        const loadedQuests = JSON.parse(event.target.result);
-        setQuests(loadedQuests);
-        setTimeout(() => {
-          setGraphNodes([]);
-          setGraphLinks([]);
-          if (simulation) {
-            simulation.stop();
-            setSimulation(null);
-          }
-          updateGraph(loadedQuests, true);
-        }, 100);
+        loaded = parseQuestFile(event.target.result);
       } catch (error) {
-        alert("Failed to parse JSON: " + error.message);
+        alert("Failed to load the file: " + error.message);
+        return;
       }
+      if (quests.length && !window.confirm(`Replace the ${quests.length} quest(s) in the editor with ${file.name}?`)) return;
+      setFilename(file.name);
+      replaceQuests(loaded);
     };
     reader.readAsText(file);
   };
 
-  const [graphNodes, setGraphNodes] = useState([]);
-  const [graphLinks, setGraphLinks] = useState([]);
-  const [simulation, setSimulation] = useState(null);
-
-  const updateGraph = (questData = quests, forceRecreate = false) => {
-    if (!svgRef.current) return;
-
-    const container = svgRef.current.parentElement;
-    const width = container.clientWidth || 300;
-    const height = 500;
-
-    if (
-      simulation &&
-      !forceRecreate &&
-      questData.length === graphNodes.length
-    ) {
-      updateNodeColors();
-      return;
-    }
-
-    d3.select(svgRef.current).selectAll("*").remove();
-
-    if (questData.length === 0) return;
-
-    const nodes = questData.map((q) => ({
-      id: q.id,
-      label:
-        q.description.substring(0, 20) +
-        (q.description.length > 20 ? "..." : ""),
-    }));
-
-    const links = [];
-    questData.forEach((quest) => {
-      if (quest.prerequisites && quest.prerequisites.length) {
-        quest.prerequisites.forEach((prereqId) => {
-          links.push({
-            source: prereqId,
-            target: quest.id,
-          });
-        });
-      }
-    });
-
-    setGraphNodes(nodes);
-    setGraphLinks(links);
-
-    if (simulation) {
-      simulation.stop();
-    }
-
-    const newSimulation = d3
-      .forceSimulation(nodes)
-      .force(
-        "link",
-        d3
-          .forceLink(links)
-          .id((d) => d.id)
-          .distance(100),
-      )
-      .force("charge", d3.forceManyBody().strength(-300))
-      .force("center", d3.forceCenter(width / 2, height / 2))
-      .force("x", d3.forceX(width / 2).strength(0.1))
-      .force("y", d3.forceY(height / 2).strength(0.1));
-
-    setSimulation(newSimulation);
-
-    const svg = d3
-      .select(svgRef.current)
-      .attr("width", width)
-      .attr("height", height)
-      .attr("class", darkMode ? "text-gray-200" : "text-gray-800");
-
-    const link = svg
-      .append("g")
-      .selectAll("line")
-      .data(links)
-      .enter()
-      .append("line")
-      .attr("stroke", darkMode ? "#aaa" : "#999")
-      .attr("stroke-opacity", 0.6)
-      .attr("stroke-width", 2)
-      .attr("marker-end", "url(#arrow)");
-
-    svg
-      .append("defs")
-      .append("marker")
-      .attr("id", "arrow")
-      .attr("viewBox", "0 -5 10 10")
-      .attr("refX", 15)
-      .attr("refY", 0)
-      .attr("markerWidth", 6)
-      .attr("markerHeight", 6)
-      .attr("orient", "auto")
-      .append("path")
-      .attr("d", "M0,-5L10,0L0,5")
-      .attr("fill", darkMode ? "#aaa" : "#999");
-
-    const nodeGroup = svg.append("g").attr("class", "nodes-group");
-
-    const node = nodeGroup
-      .selectAll("g")
-      .data(nodes)
-      .enter()
-      .append("g")
-      .attr("class", "node")
-      .attr("data-id", (d) => d.id)
-      .call(
-        d3
-          .drag()
-          .on("start", dragstarted)
-          .on("drag", dragged)
-          .on("end", dragended),
-      );
-
-    node.on("click", function (event, d) {
-      selectQuest(d.id);
-      event.stopPropagation();
-    });
-
-    node
-      .append("circle")
-      .attr("r", 10)
-      .attr("fill", (d) =>
-        selectedQuestId === d.id ? "#ff6347" : darkMode ? "#88d1c0" : "#69b3a2",
-      )
-      .attr("class", "node-circle")
-      .attr("data-id", (d) => d.id);
-
-    node
-      .append("text")
-      .attr("dy", -15)
-      .attr("text-anchor", "middle")
-      .text((d) => `ID: ${d.id}`)
-      .attr("font-size", "10px")
-      .attr("fill", darkMode ? "#e2e8f0" : "#1a202c");
-
-    node
-      .append("text")
-      .attr("dy", 25)
-      .attr("text-anchor", "middle")
-      .text((d) => d.label)
-      .attr("font-size", "10px")
-      .attr("fill", darkMode ? "#e2e8f0" : "#1a202c");
-
-    newSimulation.on("tick", () => {
-      link
-        .attr("x1", (d) => d.source.x)
-        .attr("y1", (d) => d.source.y)
-        .attr("x2", (d) => d.target.x)
-        .attr("y2", (d) => d.target.y);
-
-      node.attr("transform", (d) => `translate(${d.x},${d.y})`);
-    });
-
-    function dragstarted(event, d) {
-      if (!event.active) newSimulation.alphaTarget(0.3).restart();
-      d.fx = d.x;
-      d.fy = d.y;
-    }
-
-    function dragged(event, d) {
-      d.fx = event.x;
-      d.fy = event.y;
-    }
-
-    function dragended(event, d) {
-      if (!event.active) newSimulation.alphaTarget(0);
-      d.fx = null;
-      d.fy = null;
-    }
-  };
-
-  const updateNodeColors = () => {
-    d3.select(svgRef.current)
-      .selectAll(".node-circle")
-      .attr("fill", function () {
-        const nodeId = parseInt(d3.select(this).attr("data-id"));
-        return nodeId === selectedQuestId
-          ? "#ff6347"
-          : darkMode
-            ? "#88d1c0"
-            : "#69b3a2";
-      });
-
-    d3.select(svgRef.current)
-      .selectAll("text")
-      .attr("fill", darkMode ? "#e2e8f0" : "#1a202c");
-  };
-
   useEffect(() => {
-    resetForm();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
+    if (restored) return;
     fetch("sample-quests.json")
       .then((response) => {
         if (!response.ok) {
@@ -519,13 +208,25 @@ const QuestEditor = () => {
         return response.json();
       })
       .then((data) => {
+        if (touched.current) return;
         setQuests(data);
         setFilename("sample-quests.json");
+        setQuestFormData(emptyForm(nextId(data)));
       })
       .catch((error) => {
         console.error("Error loading sample quests:", error);
       });
-  }, []);
+  }, [restored]);
+
+  // Keep the work in the browser, so that a reload loses nothing that was saved into the list.
+  useEffect(() => {
+    if (!ready) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ filename, quests }));
+    } catch (error) {
+      console.error("Could not keep the work in the browser:", error);
+    }
+  }, [ready, filename, quests]);
 
   const toggleDarkMode = () => {
     const newMode = !darkMode;
@@ -538,39 +239,9 @@ const QuestEditor = () => {
     if (storedDarkMode) {
       setDarkMode(storedDarkMode === "true");
     } else {
-      const prefersDark = window.matchMedia(
-        "(prefers-color-scheme: dark)",
-      ).matches;
-      setDarkMode(prefersDark);
+      setDarkMode(Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches));
     }
   }, []);
-
-  useEffect(() => {
-    if (quests.length > 0) {
-      updateGraph(quests, true);
-    }
-  }, [darkMode]);
-
-  useEffect(() => {
-    if (quests.length !== graphNodes.length) {
-      updateGraph(quests, true);
-    } else {
-      updateNodeColors();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quests, selectedQuestId]);
-
-  useEffect(() => {
-    const handleResize = () => {
-      updateGraph(quests, true);
-    };
-
-    window.addEventListener("resize", handleResize);
-    return () => {
-      window.removeEventListener("resize", handleResize);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quests]);
 
   return (
     <div
@@ -631,7 +302,10 @@ const QuestEditor = () => {
         >
           <div className="flex justify-between mb-4">
             <button
-              onClick={resetForm}
+              onClick={() => {
+                touched.current = true;
+                resetForm();
+              }}
               className="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600"
             >
               New Quest
@@ -674,6 +348,22 @@ const QuestEditor = () => {
             Quest List
           </h2>
 
+          {problems.length > 0 && (
+            <div role="status" className="mb-3 p-2 rounded text-sm bg-yellow-100 text-yellow-900">
+              <div className="font-bold">QuestLib 2.0 would reject this file:</div>
+              <ul>
+                {problems.map((problem, i) => (
+                  <li key={i}>
+                    <button className="underline text-left" onClick={() => selectQuest(problem.questId)}>
+                      Quest {problem.questId}
+                    </button>{" "}
+                    {problem.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {quests.length === 0 ? (
             <p className={`${darkMode ? "text-gray-400" : "text-gray-500"}`}>
               No quests created yet.
@@ -697,8 +387,8 @@ const QuestEditor = () => {
                   <div>
                     <div className="font-bold">ID: {quest.id}</div>
                     <div className="text-sm truncate" title={quest.description}>
-                      {quest.description.substring(0, 30)}
-                      {quest.description.length > 30 ? "..." : ""}
+                      {(quest.description || "").substring(0, 30)}
+                      {(quest.description || "").length > 30 ? "..." : ""}
                     </div>
                   </div>
                   <button
@@ -723,7 +413,7 @@ const QuestEditor = () => {
           }`}
         >
           <h2 className="font-bold text-xl mb-4">
-            {selectedQuestId
+            {selectedQuestId !== null
               ? `Edit Quest #${selectedQuestId}`
               : "Create New Quest"}
           </h2>
@@ -915,58 +605,14 @@ const QuestEditor = () => {
             </div>
 
             {/* Quest givers section */}
-            <div>
-              <label
-                className={`block text-sm font-medium ${
-                  darkMode ? "text-gray-300" : "text-gray-700"
-                } mb-1`}
-              >
-                Quest Givers
-              </label>
-              <div className="flex space-x-2 mb-2">
-                <input
-                  type="number"
-                  value={newQuestgiver}
-                  onChange={(e) => setNewQuestgiver(e.target.value)}
-                  className={`w-full p-2 border rounded ${
-                    darkMode
-                      ? "bg-gray-700 text-white border-gray-600"
-                      : "bg-white text-gray-900 border-gray-300"
-                  }`}
-                  placeholder="Enter NPC ID"
-                  min="1"
-                />
-                <button
-                  onClick={addQuestgiver}
-                  className="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600"
-                >
-                  Add
-                </button>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {questFormData.questgivers?.map((giverId) => (
-                  <div
-                    key={giverId}
-                    className={`${
-                      darkMode ? "bg-gray-700" : "bg-gray-200"
-                    } px-3 py-1 rounded flex items-center space-x-2`}
-                  >
-                    <span>NPC ID: {giverId}</span>
-                    <button
-                      onClick={() => removeQuestgiver(giverId)}
-                      className={`${
-                        darkMode
-                          ? "text-red-400 hover:text-red-300"
-                          : "text-red-500 hover:text-red-700"
-                      }`}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <NumberList
+              label="Quest Givers"
+              itemLabel="NPC ID"
+              values={questFormData.questgivers}
+              onChange={(values) => setField("questgivers", values)}
+              darkMode={darkMode}
+              key={`givers-${selectedQuestId}`}
+            />
 
             {/* Prerequisites section */}
             <div>
@@ -989,11 +635,11 @@ const QuestEditor = () => {
                 >
                   <option value="">Select a quest</option>
                   {quests
-                    .filter((q) => q.id !== questFormData.id)
+                    .filter((q) => q.id !== questFormData.id && q.id !== selectedQuestId)
                     .map((q) => (
                       <option key={q.id} value={q.id}>
-                        ID: {q.id} - {q.description.substring(0, 20)}
-                        {q.description.length > 20 ? "..." : ""}
+                        ID: {q.id} - {(q.description || "").substring(0, 20)}
+                        {(q.description || "").length > 20 ? "..." : ""}
                       </option>
                     ))}
                 </select>
@@ -1164,10 +810,7 @@ const QuestEditor = () => {
                             darkMode ? "border-gray-600" : "border-gray-300"
                           } p-2`}
                         >
-                          {
-                            REQUEST_TYPES.find((t) => t.value === req.type)
-                              ?.label
-                          }
+                          {typeLabel(req.type)}
                         </td>
                         <td
                           className={`border ${
@@ -1198,6 +841,60 @@ const QuestEditor = () => {
                 </table>
               )}
             </div>
+
+            {/* Rewards and behaviour */}
+            <NumberList
+              label="Item Rewards"
+              itemLabel="Item ID"
+              values={questFormData.quest_rewards}
+              onChange={(values) => setField("quest_rewards", values)}
+              darkMode={darkMode}
+              key={`rewards-${selectedQuestId}`}
+            />
+
+            <label className="block text-sm font-medium">
+              XP Reward
+              <input
+                type="number"
+                name="xp_reward"
+                value={questFormData.xp_reward}
+                onChange={handleInputChange}
+                className={`w-full p-2 mt-1 border rounded ${
+                  darkMode ? "bg-gray-700 text-white border-gray-600" : "bg-white text-gray-900 border-gray-300"
+                }`}
+                placeholder="None"
+              />
+            </label>
+
+            <div className="space-y-1 text-sm">
+              <label className="flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  checked={questFormData.manual_turn_in}
+                  onChange={(e) => setField("manual_turn_in", e.target.checked)}
+                />
+                <span>Must be turned in (needs QuestLib 2.0)</span>
+              </label>
+              <label className="flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  checked={questFormData.repeatable}
+                  onChange={(e) => setField("repeatable", e.target.checked)}
+                />
+                <span>Repeatable (needs QuestLib 2.0)</span>
+              </label>
+            </div>
+
+            {questFormData.manual_turn_in && (
+              <NumberList
+                label="Turn In To (leave empty for the quest givers)"
+                itemLabel="NPC ID"
+                values={questFormData.turn_in_npcs}
+                onChange={(values) => setField("turn_in_npcs", values)}
+                darkMode={darkMode}
+                key={`turnin-${selectedQuestId}`}
+              />
+            )}
 
             <button
               onClick={saveQuest}
@@ -1234,11 +931,11 @@ const QuestEditor = () => {
                 : "bg-white border-gray-300"
             } overflow-hidden`}
           >
-            <svg
-              ref={svgRef}
-              className="w-full h-full"
-              onClick={() => setSelectedQuestId(null)}
-              preserveAspectRatio="xMidYMid meet"
+            <QuestGraph
+              quests={quests}
+              selectedId={selectedQuestId}
+              darkMode={darkMode}
+              onSelect={selectQuest}
             />
           </div>
           <div

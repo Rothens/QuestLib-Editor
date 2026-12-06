@@ -1,8 +1,240 @@
-import { render, screen } from '@testing-library/react';
-import App from './App';
+import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
+import App, { STORAGE_KEY } from "./App";
 
-test('renders learn react link', () => {
-  render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+let exported;
+const RealBlob = global.Blob;
+
+beforeEach(() => {
+  localStorage.clear();
+  window.alert = jest.fn();
+  window.confirm = jest.fn(() => true);
+  global.Blob = class {
+    constructor(parts) {
+      exported = parts.join("");
+    }
+  };
+  URL.createObjectURL = () => "blob:x";
+  URL.revokeObjectURL = () => {};
+  HTMLAnchorElement.prototype.click = () => {};
+});
+afterEach(() => {
+  cleanup();
+  global.Blob = RealBlob;
+});
+
+const quest = (id, extra = {}) => ({
+  id,
+  description: `Quest ${id}`,
+  required: [{ id: 100 + id, type: 0, count: 1 }],
+  prerequisites: [],
+  ...extra,
+});
+
+const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+
+async function open(sample) {
+  global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(sample) }));
+  const view = render(<App />);
+  await tick();
+  return view;
+}
+
+const listItem = (view, id) =>
+  Array.from(view.container.querySelectorAll("li.cursor-pointer")).find((li) => li.querySelector(".font-bold").textContent === `ID: ${id}`);
+const field = (view, name) => view.container.querySelector(`[name="${name}"]`);
+const type = (element, value) => fireEvent.change(element, { target: { value } });
+const save = () => fireEvent.click(screen.getByText("Save Quest"));
+const doExport = () => {
+  fireEvent.click(screen.getByText("Save to JSON"));
+  return JSON.parse(exported);
+};
+const requirePrerequisite = (view, id) => {
+  const select = Array.from(view.container.querySelectorAll("select")).find((s) => s.textContent.startsWith("Select a quest"));
+  type(select, String(id));
+  fireEvent.click(select.parentElement.querySelector("button"));
+};
+const addRequirement = (view, subject) => {
+  type(view.container.querySelector('input[placeholder="Subject ID"]'), String(subject));
+  fireEvent.click(screen.getByText("+"));
+};
+
+async function load(view, content, name = "other.json") {
+  const file = new RealBlob([content], { type: "application/json" });
+  file.name = name;
+  const input = view.container.querySelector('input[type="file"]');
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  fireEvent.change(input);
+  await tick();
+}
+
+test("saving an unchanged quest leaves every field as it was", async () => {
+  const original = quest(1, { quest_rewards: [5], xp_reward: 50, pre_dialog_lines: ["hi"], somethingElse: { a: 1 } });
+  const v = await open([original]);
+  fireEvent.click(listItem(v, 1));
+  save();
+  expect(doExport()[0]).toEqual(original);
+});
+
+test("changing an ID to a used one is refused", async () => {
+  const v = await open([quest(1), quest(2)]);
+  fireEvent.click(listItem(v, 1));
+  type(field(v, "id"), "2");
+  save();
+  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("already used"));
+  expect(doExport()).toEqual([quest(1), quest(2)]);
+});
+
+test("a new quest cannot take over an existing ID", async () => {
+  const v = await open([quest(1)]);
+  type(field(v, "id"), "1");
+  type(field(v, "description"), "Impostor");
+  addRequirement(v, 7);
+  save();
+  expect(doExport()).toEqual([quest(1)]);
+});
+
+test("changing an ID renames the quest and the prerequisites pointing at it", async () => {
+  const v = await open([quest(1), quest(2, { prerequisites: [1] })]);
+  fireEvent.click(listItem(v, 1));
+  type(field(v, "id"), "9");
+  save();
+  expect(doExport().map((q) => [q.id, q.prerequisites])).toEqual([[9, []], [2, [9]]]);
+});
+
+test("a graph node always opens the current version of the quest", async () => {
+  const v = await open([quest(1), quest(2)]);
+  fireEvent.click(listItem(v, 1));
+  type(field(v, "description"), "Rewritten");
+  save();
+  act(() => {
+    v.container.querySelector('g.node[data-id="1"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  expect(field(v, "description").value).toBe("Rewritten");
+});
+
+test("the graph follows prerequisite and text changes", async () => {
+  const v = await open([quest(1), quest(2)]);
+  fireEvent.click(listItem(v, 2));
+  requirePrerequisite(v, 1);
+  type(field(v, "description"), "Second");
+  save();
+  expect(v.container.querySelectorAll("svg g > line").length).toBe(1);
+  expect(v.container.querySelector('g.node[data-id="2"]').textContent).toContain("Second");
+});
+
+test("a cycle cannot be created", async () => {
+  const v = await open([quest(1, { prerequisites: [2] }), quest(2)]);
+  fireEvent.click(listItem(v, 2));
+  requirePrerequisite(v, 1);
+  save();
+  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("cycle"));
+  expect(doExport()[1].prerequisites).toEqual([]);
+});
+
+test("the same requirement cannot be added twice", async () => {
+  const v = await open([quest(1)]);
+  fireEvent.click(listItem(v, 1));
+  addRequirement(v, 101);
+  save();
+  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("already requires"));
+  expect(doExport()[0].required.length).toBe(1);
+});
+
+test("a quest without a description and with named types is displayed and editable", async () => {
+  const bare = { id: 1, required: [{ id: 1, type: "GATHER", count: 1 }] };
+  const v = await open([bare]);
+  fireEvent.click(listItem(v, 1));
+  expect(screen.getByText("GATHER", { selector: "td" })).toBeTruthy();
+  save();
+  expect(doExport()[0]).toEqual(bare);
+});
+
+test("rewards, XP, turn-in and repeatable can be authored, and are omitted when unused", async () => {
+  const v = await open([quest(1)]);
+  fireEvent.click(listItem(v, 1));
+  type(screen.getByLabelText("Item Rewards"), "55");
+  fireEvent.click(screen.getByLabelText("Add to Item Rewards"));
+  type(field(v, "xp_reward"), "200");
+  fireEvent.click(screen.getByLabelText(/Must be turned in/));
+  fireEvent.click(screen.getByLabelText(/Repeatable/));
+  type(screen.getByLabelText(/^Turn In To/), "12");
+  fireEvent.click(screen.getByLabelText(/^Add to Turn In To/));
+  save();
+  expect(doExport()[0]).toMatchObject({ quest_rewards: [55], xp_reward: 200, manual_turn_in: true, repeatable: true, turn_in_npcs: [12] });
+
+  fireEvent.click(listItem(v, 1));
+  fireEvent.click(screen.getByLabelText(/Must be turned in/));
+  fireEvent.click(screen.getByLabelText(/Repeatable/));
+  save();
+  const q = doExport()[0];
+  expect(["manual_turn_in", "repeatable", "turn_in_npcs"].filter((k) => k in q)).toEqual([]);
+});
+
+test("deleting asks first, and the open form forgets the deleted prerequisite", async () => {
+  const v = await open([quest(1), quest(2, { prerequisites: [1] })]);
+  window.confirm.mockReturnValueOnce(false);
+  fireEvent.click(listItem(v, 1).querySelector("button"));
+  expect(doExport().length).toBe(2);
+  fireEvent.click(listItem(v, 2));
+  fireEvent.click(listItem(v, 1).querySelector("button"));
+  save();
+  expect(doExport()).toEqual([quest(2)]);
+});
+
+test("work survives a reload and the sample does not replace it", async () => {
+  const v = await open([quest(1)]);
+  fireEvent.click(listItem(v, 1));
+  type(field(v, "description"), "Mine");
+  save();
+  v.unmount();
+  const again = await open([quest(7)]);
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(listItem(again, 1).textContent).toContain("Mine");
+});
+
+test("only looking at the sample stores nothing", async () => {
+  await open([quest(1)]);
+  expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+});
+
+test("unreadable saved work falls back to the sample", async () => {
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  localStorage.setItem(STORAGE_KEY, "{nonsense");
+  const v = await open([quest(3)]);
+  expect(listItem(v, 3)).toBeTruthy();
+});
+
+test("an unusable file is rejected and the current quests stay", async () => {
+  const v = await open([quest(1)]);
+  for (const bad of ["{}", "[1]", '[{"id":"x"}]', '[{"id":1},{"id":1}]', '[{"id":1,"required":5}]', "nope"]) {
+    await load(v, bad);
+  }
+  expect(window.alert).toHaveBeenCalledTimes(6);
+  expect(doExport()).toEqual([quest(1)]);
+});
+
+test("a loaded file with problems opens, lists them and warns before saving", async () => {
+  const v = await open([quest(1)]);
+  await load(v, JSON.stringify([quest(4, { prerequisites: [99], colour: "red" })]));
+  const report = screen.getByRole("status").textContent;
+  expect(report).toContain("does not exist");
+  expect(report).toContain('unknown field "colour"');
+  window.confirm.mockClear();
+  doExport();
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("would reject"));
+  expect(field(v, "id").value).toBe("5");
+});
+
+test("loading asks before replacing quests", async () => {
+  const v = await open([quest(1)]);
+  window.confirm.mockReturnValueOnce(false);
+  await load(v, JSON.stringify([quest(4)]));
+  expect(listItem(v, 1)).toBeTruthy();
+  await load(v, JSON.stringify([quest(4)]));
+  expect(listItem(v, 4)).toBeTruthy();
+});
+
+test("the shipped sample file has no problems", async () => {
+  const v = await open(require("../public/sample-quests.json"));
+  expect(v.queryByRole("status")).toBeNull();
 });
