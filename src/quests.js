@@ -192,9 +192,11 @@ export function fromForm(original, form) {
 // Applies the form to the list. editingId is the quest being edited, or null for a new one. Returns {quests} or {error}.
 export function saveForm(quests, form, editingId) {
   const original = quests.find((q) => q.id === editingId);
-  if (!Number.isInteger(form.id) || !form.required.length || (!original && !form.description)) {
-    return { error: "Please fill in required fields: ID, Description, and at least one Requirement" };
-  }
+  const missing = [];
+  if (!Number.isInteger(form.id)) missing.push("a Quest ID (a whole number)");
+  if (!original && !form.description) missing.push("a Description");
+  if (!form.required.length) missing.push("at least one Requirement");
+  if (missing.length) return { error: `This quest still needs ${missing.join(", ")}.` };
   if (quests.some((q) => q !== original && q.id === form.id)) {
     return { error: `Quest ID ${form.id} is already used by another quest.` };
   }
