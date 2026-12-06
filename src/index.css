@@ -15,3 +15,18 @@ code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
     monospace;
 }
+
+/* A focus ring that is visible on both themes, for every control, including the ones that Tailwind would otherwise strip. */
+:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Graph nodes are keyboard targets too. */
+g.node:focus {
+  outline: none;
+}
+g.node:focus-visible circle {
+  stroke: #fbbf24;
+  stroke-width: 4px;
+}

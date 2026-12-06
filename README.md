@@ -5,6 +5,10 @@ An editor for QuestLib, online at https://rothens.github.io/QuestLib-Editor/
 - The list at the top of the quest list shows everything QuestLib 2.0 would reject.
 - Fields the editor does not know are kept as they are.
 - "Must be turned in", "Repeatable" and the turn-in characters need QuestLib 2.0. They are only written to the file when used.
+- Changes in the form are not lost silently: the editor shows "(unsaved changes)", asks before they are thrown away, and keeps **Save Quest** in view at the bottom.
+- Everything can be used with the keyboard: the quest list, the graph nodes (Tab, then Enter), file loading, and a "Skip to the quest form" link. Fields are labelled and have a visible focus ring.
+- Messages (errors, "Saved quest 3.") appear next to what they are about instead of in pop-up boxes.
+- The layout stacks on narrow windows. The graph can be dragged and zoomed, and a long quest list can be searched.
 
 ## Names instead of ids
 

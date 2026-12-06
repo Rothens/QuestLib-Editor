@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, act, cleanup, within } from "@testing-library/react";
 import App, { STORAGE_KEY, DICTIONARY_KEY } from "./App";
 import { SAMPLE_DICTIONARY } from "./dictionary";
 
@@ -7,7 +7,6 @@ const RealBlob = global.Blob;
 
 beforeEach(() => {
   localStorage.clear();
-  window.alert = jest.fn();
   window.confirm = jest.fn(() => true);
   global.Blob = class {
     constructor(parts) {
@@ -30,6 +29,16 @@ const quest = (id, extra = {}) => ({
   prerequisites: [],
   ...extra,
 });
+
+// Messages appear next to what they are about, as role="alert". Reads one and dismisses it.
+const takeAlert = () => {
+  const alert = screen.getByRole("alert");
+  const text = alert.textContent;
+  const dismiss = within(alert).queryByLabelText("Dismiss message");
+  if (dismiss) fireEvent.click(dismiss);
+  return text;
+};
+const deleteButton = (view, id) => listItem(view, id).querySelector(`button[aria-label="Delete quest ${id}"]`);
 
 const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 30)); });
 
@@ -81,7 +90,7 @@ test("changing an ID to a used one is refused", async () => {
   fireEvent.click(listItem(v, 1));
   type(field(v, "id"), "2");
   save();
-  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("already used"));
+  expect(takeAlert()).toContain("already used");
   expect(doExport()).toEqual([quest(1), quest(2)]);
 });
 
@@ -128,7 +137,7 @@ test("a cycle cannot be created", async () => {
   fireEvent.click(listItem(v, 2));
   requirePrerequisite(v, 1);
   save();
-  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("cycle"));
+  expect(takeAlert()).toContain("cycle");
   expect(doExport()[1].prerequisites).toEqual([]);
 });
 
@@ -136,8 +145,8 @@ test("the same requirement cannot be added twice", async () => {
   const v = await open([quest(1)]);
   fireEvent.click(listItem(v, 1));
   addRequirement(v, 101);
+  expect(takeAlert()).toContain("already requires");
   save();
-  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("already requires"));
   expect(doExport()[0].required.length).toBe(1);
 });
 
@@ -174,10 +183,10 @@ test("rewards, XP, turn-in and repeatable can be authored, and are omitted when 
 test("deleting asks first, and the open form forgets the deleted prerequisite", async () => {
   const v = await open([quest(1), quest(2, { prerequisites: [1] })]);
   window.confirm.mockReturnValueOnce(false);
-  fireEvent.click(listItem(v, 1).querySelector("button"));
+  fireEvent.click(deleteButton(v, 1));
   expect(doExport().length).toBe(2);
   fireEvent.click(listItem(v, 2));
-  fireEvent.click(listItem(v, 1).querySelector("button"));
+  fireEvent.click(deleteButton(v, 1));
   save();
   expect(doExport()).toEqual([quest(2)]);
 });
@@ -209,8 +218,8 @@ test("an unusable file is rejected and the current quests stay", async () => {
   const v = await open([quest(1)]);
   for (const bad of ["{}", "[1]", '[{"id":"x"}]', '[{"id":1},{"id":1}]', '[{"id":1,"required":5}]', "nope"]) {
     await load(v, bad);
+    expect(takeAlert()).toContain("Failed to load the file");
   }
-  expect(window.alert).toHaveBeenCalledTimes(6);
   expect(doExport()).toEqual([quest(1)]);
 });
 
@@ -291,7 +300,7 @@ describe("dictionary", () => {
     chooseType(v, "KILL");
     type(subject(), "Firewood"); // an item, not a monster
     fireEvent.click(screen.getByText("+"));
-    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("not a name in the dictionary"));
+    expect(takeAlert()).toContain("not a name in the dictionary");
     type(subject(), "Goblin");
     fireEvent.click(screen.getByText("+"));
     chooseType(v, "VISIT");
@@ -331,8 +340,8 @@ describe("dictionary", () => {
     await loadDictionary(v, dictionary);
     for (const bad of ["nope", "[]", '{"npc":{}}', '{"npcs":{"x":"A"}}', '{"npcs":{"1":""}}', '{"npcs":{"1":"A","2":"a"}}', '{"npcs":[]}', "{}"]) {
       await loadDictionary(v, bad);
+      expect(takeAlert()).toMatch(/Failed to load the dictionary|contains no names/);
     }
-    expect(window.alert).toHaveBeenCalledTimes(8);
     expect(screen.getByText("Dictionary: 6 names")).toBeTruthy();
   });
 
@@ -364,5 +373,125 @@ describe("dictionary", () => {
     expect(sample).toEqual(JSON.parse(JSON.stringify(SAMPLE_DICTIONARY)));
     await loadDictionary(v, exported);
     expect(screen.getByText(/^Dictionary: \d+ names$/)).toBeTruthy();
+  });
+});
+
+describe("usability", () => {
+  test("the form says what is missing", async () => {
+    const v = await open([quest(1)]);
+    type(field(v, "id"), "");
+    save();
+    const text = takeAlert();
+    expect(text).toContain("Quest ID");
+    expect(text).toContain("Description");
+    expect(text).toContain("Requirement");
+  });
+
+  test("saving confirms, and the saved quest stays open", async () => {
+    const v = await open([quest(1)]);
+    fireEvent.click(listItem(v, 1));
+    type(field(v, "description"), "Changed");
+    expect(screen.getByText("(unsaved changes)")).toBeTruthy();
+    save();
+    expect(screen.getByText("Saved quest 1.")).toBeTruthy();
+    expect(screen.getByText("Edit Quest #1")).toBeTruthy();
+    expect(screen.queryByText("(unsaved changes)")).toBeNull();
+    expect(field(v, "description").value).toBe("Changed");
+  });
+
+  test("unsaved changes are not thrown away without asking", async () => {
+    const v = await open([quest(1), quest(2)]);
+    fireEvent.click(listItem(v, 1));
+    type(field(v, "description"), "Half typed");
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(listItem(v, 2));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("unsaved changes"));
+    expect(field(v, "description").value).toBe("Half typed"); // still quest 1, still typed
+    fireEvent.click(listItem(v, 2)); // the user agrees this time
+    expect(field(v, "description").value).toBe("Quest 2");
+    fireEvent.click(listItem(v, 1));
+    expect(field(v, "description").value).toBe("Quest 1"); // nothing was saved
+  });
+
+  test("changes can be discarded in one step", async () => {
+    const v = await open([quest(1)]);
+    fireEvent.click(listItem(v, 1));
+    type(field(v, "description"), "Oops");
+    fireEvent.click(screen.getByText("Discard changes"));
+    expect(field(v, "description").value).toBe("Quest 1");
+    expect(screen.queryByText("Discard changes")).toBeNull();
+  });
+
+  test("Enter adds a requirement from the subject and count fields", async () => {
+    const v = await open([quest(1)]);
+    fireEvent.click(listItem(v, 1));
+    const subject = v.container.querySelector('input[placeholder="Subject ID"]');
+    type(subject, "777");
+    fireEvent.keyDown(subject, { key: "Enter" });
+    expect(v.container.querySelectorAll("table tbody tr").length).toBe(2);
+  });
+
+  test("a requirement without a subject is explained", async () => {
+    const v = await open([quest(1)]);
+    fireEvent.click(listItem(v, 1));
+    fireEvent.click(screen.getByLabelText("Add requirement"));
+    expect(takeAlert()).toContain("Enter the subject");
+  });
+
+  test("every control has a name a screen reader can announce", async () => {
+    const v = await open([quest(1)]);
+    ["Quest ID", "Description", "Ongoing Text", "Completed Text", "Prerequisites", "File name", "Subject of the requirement", "Type of the requirement", "Count of the requirement", "XP Reward", "Pre-Dialogue Lines"].forEach((name) =>
+      expect(screen.getByLabelText(name)).toBeTruthy(),
+    );
+    expect(screen.getByLabelText("Switch to the dark theme")).toBeTruthy();
+  });
+
+  test("quests and graph nodes can be opened with the keyboard", async () => {
+    const v = await open([quest(1), quest(2)]);
+    const row = listItem(v, 2).querySelector("button:not([aria-label])");
+    expect(row.tabIndex).toBe(0);
+    fireEvent.click(row); // Enter or Space on a button is a click
+    expect(screen.getByText("Edit Quest #2")).toBeTruthy();
+
+    const node = v.container.querySelector('g.node[data-id="1"]');
+    expect(node.getAttribute("tabindex")).toBe("0");
+    expect(node.getAttribute("role")).toBe("button");
+    act(() => {
+      node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(screen.getByText("Edit Quest #1")).toBeTruthy();
+  });
+
+  test("a long list can be searched", async () => {
+    const many = [1, 2, 3, 4, 5, 6, 7].map((id) => quest(id, { description: id === 5 ? "Find the lantern" : `Quest ${id}` }));
+    const v = await open(many);
+    type(screen.getByLabelText("Search quests"), "lantern");
+    expect(v.container.querySelectorAll("li.cursor-pointer").length).toBe(1);
+    type(screen.getByLabelText("Search quests"), "zzz");
+    expect(screen.getByText(/No quest matches/)).toBeTruthy();
+    type(screen.getByLabelText("Search quests"), "3"); // an id
+    expect(listItem(v, 3)).toBeTruthy();
+  });
+
+  test("clearing everything asks, and says how many quests go", async () => {
+    const v = await open([quest(1), quest(2)]);
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByText("Clear all quests"));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("all 2 quest"));
+    expect(listItem(v, 1)).toBeTruthy();
+    fireEvent.click(screen.getByText("Clear all quests"));
+    expect(screen.getByText(/No quests yet/)).toBeTruthy();
+  });
+
+  test("keyboard users can skip the quest list", async () => {
+    const v = await open([quest(1)]);
+    const link = screen.getByText("Skip to the quest form");
+    expect(link.getAttribute("href")).toBe("#quest-form");
+    expect(v.container.querySelector("#quest-form").tagName).toBe("MAIN");
+  });
+
+  test("an empty editor tells a new user what to do", async () => {
+    await open([]);
+    expect(screen.getByText(/Click "New Quest" to write one/)).toBeTruthy();
   });
 });

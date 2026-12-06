@@ -2,7 +2,7 @@ import React, { useId, useState } from "react";
 import { describe, hasSection, resolve, suggestions } from "./dictionary";
 
 // An editable set of ids. With a dictionary that has a section for these ids, names can be typed, picked and shown instead.
-export default function NumberList({ label, itemLabel, values, onChange, darkMode, dictionary, section }) {
+export default function NumberList({ label, itemLabel, values, onChange, darkMode, dictionary, section, hint }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const listId = useId();
@@ -23,6 +23,7 @@ export default function NumberList({ label, itemLabel, values, onChange, darkMod
   return (
     <div>
       <div className={`block text-sm font-medium ${darkMode ? "text-gray-300" : "text-gray-700"} mb-1`}>{label}</div>
+      {hint && <p className={`text-xs mb-1 ${darkMode ? "text-gray-400" : "text-gray-600"}`}>{hint}</p>}
       <div className="flex space-x-2 mb-2">
         <input
           type={named ? "text" : "number"}
@@ -53,7 +54,7 @@ export default function NumberList({ label, itemLabel, values, onChange, darkMod
             ))}
           </datalist>
         )}
-        <button onClick={add} aria-label={`Add to ${label}`} className="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600">
+        <button onClick={add} aria-label={`Add to ${label}`} className="bg-blue-700 text-white px-4 py-2 rounded hover:bg-blue-800">
           Add
         </button>
       </div>
@@ -69,7 +70,7 @@ export default function NumberList({ label, itemLabel, values, onChange, darkMod
             <button
               onClick={() => onChange(values.filter((v) => v !== value))}
               aria-label={`Remove ${itemLabel} ${value}`}
-              className={darkMode ? "text-red-400 hover:text-red-300" : "text-red-500 hover:text-red-700"}
+              className={`min-w-[28px] min-h-[28px] rounded ${darkMode ? "text-red-300 hover:text-red-200" : "text-red-700 hover:text-red-900"}`}
             >
               ✕
             </button>
