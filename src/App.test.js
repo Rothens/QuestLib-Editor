@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
-import App, { STORAGE_KEY } from "./App";
+import App, { STORAGE_KEY, DICTIONARY_KEY } from "./App";
+import { SAMPLE_DICTIONARY } from "./dictionary";
 
 let exported;
 const RealBlob = global.Blob;
@@ -237,4 +238,131 @@ test("loading asks before replacing quests", async () => {
 test("the shipped sample file has no problems", async () => {
   const v = await open(require("../public/sample-quests.json"));
   expect(v.queryByRole("status")).toBeNull();
+});
+
+describe("dictionary", () => {
+  const dictionary = {
+    npcs: { 10: "Baker Tom", 11: "Captain Hale" },
+    items: { 301: "Firewood", 55: "Healing Potion" },
+    monsters: { 401: "Goblin" },
+    places: { 501: "Old Mill" },
+  };
+
+  async function loadDictionary(view, content) {
+    const file = new RealBlob([typeof content === "string" ? content : JSON.stringify(content)], { type: "application/json" });
+    file.name = "dictionary.json";
+    const input = view.container.querySelectorAll('input[type="file"]')[1];
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    fireEvent.change(input);
+    await tick();
+  }
+  const add = (label, text) => {
+    type(screen.getByLabelText(label), text);
+    fireEvent.click(screen.getByLabelText(`Add to ${label}`));
+  };
+  const chooseType = (view, name) => type(view.container.querySelector('select[name="type"]'), String(["KILL", "GATHER", "USE", "VISIT", "TALK"].indexOf(name)));
+
+  test("names can be typed instead of ids, and the file still contains ids", async () => {
+    const v = await open([quest(1)]);
+    await loadDictionary(v, dictionary);
+    expect(screen.getByText("Dictionary: 6 names")).toBeTruthy();
+    fireEvent.click(listItem(v, 1));
+
+    add("Quest Givers", "baker tom"); // any case
+    add("Item Rewards", "Healing Potion (55)"); // the way it is shown
+    add("Quest Givers", "11"); // plain ids still work
+    expect(screen.getByText("Baker Tom (10)")).toBeTruthy();
+    expect(screen.getByText("Healing Potion (55)")).toBeTruthy();
+
+    chooseType(v, "GATHER");
+    type(v.container.querySelector('input[placeholder^="Subject ID"]'), "Firewood");
+    fireEvent.click(screen.getByText("+"));
+    expect(screen.getByText("Firewood (301)")).toBeTruthy();
+    save();
+    expect(doExport()[0]).toMatchObject({ questgivers: [10, 11], quest_rewards: [55], required: [{ id: 101, type: 0, count: 1 }, { id: 301, type: 1, count: 1 }] });
+  });
+
+  test("an objective is looked up in the section of its type", async () => {
+    const v = await open([quest(1)]);
+    await loadDictionary(v, dictionary);
+    fireEvent.click(listItem(v, 1));
+    const subject = () => v.container.querySelector('input[placeholder^="Subject ID"]');
+
+    chooseType(v, "KILL");
+    type(subject(), "Firewood"); // an item, not a monster
+    fireEvent.click(screen.getByText("+"));
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("not a name in the dictionary"));
+    type(subject(), "Goblin");
+    fireEvent.click(screen.getByText("+"));
+    chooseType(v, "VISIT");
+    type(subject(), "Old Mill");
+    fireEvent.click(screen.getByText("+"));
+    chooseType(v, "TALK");
+    type(subject(), "Captain Hale");
+    fireEvent.click(screen.getByText("+"));
+    save();
+    expect(doExport()[0].required.slice(1)).toEqual([
+      { id: 401, type: 0, count: 1 },
+      { id: 501, type: 3, count: 1 },
+      { id: 11, type: 4, count: 1 },
+    ]);
+  });
+
+  test("an unknown name is refused and explained", async () => {
+    const v = await open([quest(1)]);
+    await loadDictionary(v, dictionary);
+    fireEvent.click(listItem(v, 1));
+    add("Quest Givers", "Nobody");
+    expect(screen.getByRole("alert").textContent).toContain('"Nobody" is not a name in the dictionary');
+    save();
+    expect(doExport()[0].questgivers).toBeUndefined();
+  });
+
+  test("a section the dictionary does not have keeps the plain number input", async () => {
+    const v = await open([quest(1)]);
+    await loadDictionary(v, { items: { 5: "Gem" } });
+    fireEvent.click(listItem(v, 1));
+    expect(screen.getByLabelText("Quest Givers").type).toBe("number");
+    expect(screen.getByLabelText("Item Rewards").type).toBe("text");
+  });
+
+  test("a bad dictionary is rejected and the current one stays", async () => {
+    const v = await open([quest(1)]);
+    await loadDictionary(v, dictionary);
+    for (const bad of ["nope", "[]", '{"npc":{}}', '{"npcs":{"x":"A"}}', '{"npcs":{"1":""}}', '{"npcs":{"1":"A","2":"a"}}', '{"npcs":[]}', "{}"]) {
+      await loadDictionary(v, bad);
+    }
+    expect(window.alert).toHaveBeenCalledTimes(8);
+    expect(screen.getByText("Dictionary: 6 names")).toBeTruthy();
+  });
+
+  test("the dictionary survives a reload and can be cleared", async () => {
+    const v = await open([quest(1)]);
+    await loadDictionary(v, dictionary);
+    v.unmount();
+    const again = await open([quest(1)]);
+    expect(screen.getByText("Dictionary: 6 names")).toBeTruthy();
+    fireEvent.click(screen.getByText("Clear"));
+    expect(screen.getByText("No dictionary (ids only)")).toBeTruthy();
+    expect(localStorage.getItem(DICTIONARY_KEY)).toBeNull();
+    again.unmount();
+    await open([quest(1)]);
+    expect(screen.getByText("No dictionary (ids only)")).toBeTruthy();
+  });
+
+  test("an unreadable saved dictionary is ignored", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.setItem(DICTIONARY_KEY, "{nonsense");
+    await open([quest(1)]);
+    expect(screen.getByText("No dictionary (ids only)")).toBeTruthy();
+  });
+
+  test("the sample dictionary can be downloaded, and importing it works", async () => {
+    const v = await open([quest(1)]);
+    fireEvent.click(screen.getByText("Sample Dictionary"));
+    const sample = JSON.parse(exported);
+    expect(sample).toEqual(JSON.parse(JSON.stringify(SAMPLE_DICTIONARY)));
+    await loadDictionary(v, exported);
+    expect(screen.getByText(/^Dictionary: \d+ names$/)).toBeTruthy();
+  });
 });

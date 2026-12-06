@@ -2,6 +2,17 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import QuestGraph from "./QuestGraph";
 import NumberList from "./NumberList";
 import {
+  EMPTY_DICTIONARY,
+  SAMPLE_DICTIONARY,
+  describe,
+  hasSection,
+  parseDictionary,
+  resolve,
+  sectionOfType,
+  sizeOf,
+  suggestions,
+} from "./dictionary";
+import {
   REQUEST_TYPES,
   emptyForm,
   findProblems,
@@ -15,6 +26,7 @@ import {
 } from "./quests";
 
 export const STORAGE_KEY = "questEditorWork";
+export const DICTIONARY_KEY = "questEditorDictionary";
 const NEW_REQUIREMENT = { id: "", type: 0, count: 1 };
 
 const storedWork = () => {
@@ -25,6 +37,28 @@ const storedWork = () => {
     console.error("Ignoring unreadable saved work:", error);
     return null;
   }
+};
+
+const storedDictionary = () => {
+  try {
+    const saved = localStorage.getItem(DICTIONARY_KEY);
+    return saved ? parseDictionary(saved) : EMPTY_DICTIONARY;
+  } catch (error) {
+    console.error("Ignoring unreadable saved dictionary:", error);
+    return EMPTY_DICTIONARY;
+  }
+};
+
+const download = (filename, text) => {
+  const blob = new Blob([text], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 };
 
 const number = (value) => (Number.isNaN(parseInt(value, 10)) ? "" : parseInt(value, 10));
@@ -40,6 +74,9 @@ const QuestEditor = () => {
   const [newPrerequisite, setNewPrerequisite] = useState("");
   const [newDialogueLine, setNewDialogueLine] = useState("");
   const [filename, setFilename] = useState(restored ? restored.filename : "quests.json");
+  const [dictionary, setDictionary] = useState(storedDictionary);
+  const subjectSection = sectionOfType(newRequirement.type);
+  const subjectListId = "subject-suggestions";
   const touched = useRef(false); // set once the user has done something the sample must not overwrite
   const problems = useMemo(() => findProblems(quests), [quests]);
 
@@ -72,16 +109,22 @@ const QuestEditor = () => {
 
   const handleRequirementChange = (e) => {
     const { name, value } = e.target;
-    setNewRequirement({ ...newRequirement, [name]: number(value) });
+    setNewRequirement({ ...newRequirement, [name]: name === "id" ? value : number(value) }); // the subject may be a name
   };
 
   const addRequirement = () => {
-    if (!Number.isInteger(newRequirement.id) || !(newRequirement.count > 0)) return;
-    if (questFormData.required.some((r) => sameObjective(r, newRequirement))) {
-      alert(`This quest already requires ${typeLabel(newRequirement.type)} ${newRequirement.id}.`);
+    if (String(newRequirement.id).trim() === "" || !(newRequirement.count > 0)) return;
+    const subject = resolve(dictionary, subjectSection, newRequirement.id);
+    if (subject.error) {
+      alert(subject.error);
       return;
     }
-    setField("required", [...questFormData.required, { ...newRequirement }]);
+    const requirement = { ...newRequirement, id: subject.id };
+    if (questFormData.required.some((r) => sameObjective(r, requirement))) {
+      alert(`This quest already requires ${typeLabel(requirement.type)} ${requirement.id}.`);
+      return;
+    }
+    setField("required", [...questFormData.required, requirement]);
     setNewRequirement(NEW_REQUIREMENT);
   };
 
@@ -164,17 +207,43 @@ const QuestEditor = () => {
   const saveToJson = () => {
     if (problems.length && !window.confirm(`QuestLib 2.0 would reject this file (${problems.length} problem(s)). Save anyway?`)) return;
     const json = JSON.stringify(quests, null, 2);
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    download(filename, json);
   };
+
+  const importDictionary = (e) => {
+    const input = e.target;
+    const file = input.files[0];
+    if (!file) return;
+    input.value = "";
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      let loaded;
+      try {
+        loaded = parseDictionary(event.target.result);
+      } catch (error) {
+        alert("Failed to load the dictionary: " + error.message);
+        return;
+      }
+      if (sizeOf(loaded) === 0) {
+        alert("The dictionary contains no names.");
+        return;
+      }
+      setDictionary(loaded);
+      try {
+        localStorage.setItem(DICTIONARY_KEY, JSON.stringify(loaded));
+      } catch (error) {
+        console.error("Could not keep the dictionary in the browser:", error);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const clearDictionary = () => {
+    setDictionary(EMPTY_DICTIONARY);
+    localStorage.removeItem(DICTIONARY_KEY);
+  };
+
+  const downloadSampleDictionary = () => download("sample-dictionary.json", JSON.stringify(SAMPLE_DICTIONARY, null, 2));
 
   const loadFromJson = (e) => {
     const input = e.target;
@@ -327,6 +396,26 @@ const QuestEditor = () => {
           >
             Save to JSON
           </button>
+
+          <div className={`mb-4 p-2 rounded text-sm ${darkMode ? "bg-gray-700" : "bg-gray-200"}`}>
+            <div className="font-medium mb-1">
+              {sizeOf(dictionary) ? `Dictionary: ${sizeOf(dictionary)} names` : "No dictionary (ids only)"}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label className="bg-blue-500 text-white px-3 py-1 rounded hover:bg-blue-600 cursor-pointer">
+                Import Dictionary
+                <input type="file" accept=".json" className="hidden" onChange={importDictionary} />
+              </label>
+              <button onClick={downloadSampleDictionary} className="bg-gray-500 text-white px-3 py-1 rounded hover:bg-gray-600">
+                Sample Dictionary
+              </button>
+              {sizeOf(dictionary) > 0 && (
+                <button onClick={clearDictionary} className="bg-red-500 text-white px-3 py-1 rounded hover:bg-red-600">
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
 
           <input
             type="text"
@@ -608,6 +697,8 @@ const QuestEditor = () => {
             <NumberList
               label="Quest Givers"
               itemLabel="NPC ID"
+              dictionary={dictionary}
+              section="npcs"
               values={questFormData.questgivers}
               onChange={(values) => setField("questgivers", values)}
               darkMode={darkMode}
@@ -691,7 +782,8 @@ const QuestEditor = () => {
               </label>
               <div className="grid grid-cols-3 gap-2 mb-2">
                 <input
-                  type="number"
+                  type={hasSection(dictionary, subjectSection) ? "text" : "number"}
+                  list={hasSection(dictionary, subjectSection) ? subjectListId : undefined}
                   name="id"
                   value={newRequirement.id}
                   onChange={handleRequirementChange}
@@ -700,9 +792,18 @@ const QuestEditor = () => {
                       ? "bg-gray-700 text-white border-gray-600"
                       : "bg-white text-gray-900 border-gray-300"
                   }`}
-                  placeholder="Subject ID"
+                  placeholder={hasSection(dictionary, subjectSection) ? "Subject ID or name" : "Subject ID"}
                   min="1"
                 />
+                {hasSection(dictionary, subjectSection) && (
+                  <datalist id={subjectListId}>
+                    {suggestions(dictionary, subjectSection).map(({ id, name }) => (
+                      <option key={id} value={name}>
+                        {id}
+                      </option>
+                    ))}
+                  </datalist>
+                )}
 
                 <select
                   name="type"
@@ -803,7 +904,7 @@ const QuestEditor = () => {
                             darkMode ? "border-gray-600" : "border-gray-300"
                           } p-2`}
                         >
-                          {req.id}
+                          {describe(dictionary, sectionOfType(req.type), req.id)}
                         </td>
                         <td
                           className={`border ${
@@ -846,6 +947,8 @@ const QuestEditor = () => {
             <NumberList
               label="Item Rewards"
               itemLabel="Item ID"
+              dictionary={dictionary}
+              section="items"
               values={questFormData.quest_rewards}
               onChange={(values) => setField("quest_rewards", values)}
               darkMode={darkMode}
@@ -889,6 +992,8 @@ const QuestEditor = () => {
               <NumberList
                 label="Turn In To (leave empty for the quest givers)"
                 itemLabel="NPC ID"
+                dictionary={dictionary}
+                section="npcs"
                 values={questFormData.turn_in_npcs}
                 onChange={(values) => setField("turn_in_npcs", values)}
                 darkMode={darkMode}
